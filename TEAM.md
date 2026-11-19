@@ -24,3 +24,13 @@ Engine: all workers and reviewers use **Codex** (default `gpt-6.1-sol`, override
 | Seoyeon (서연) | Researcher (`researcher`) | Market and technical research; sources + dates required | Codex (web search) |
 
 Ria reviews correctness and design; Dohyun reviews security. Authentication, permission, and session/token changes require both reviews before merge.
+
+## White-hat team (added 2026-11-19)
+
+| Name | Role (`team/roles/`) | Ownership | Engine |
+|---|---|---|---|
+| Gaon (가온) | White-hat tester (`pentester`) | Web application and API: access control, injection, server-side request forgery | Claude |
+| Nuri (누리) | White-hat tester (`pentester`) | Authentication and sessions, messenger access control, approval cards, UI injection | Claude |
+| Dasom (다솜) | White-hat tester (`pentester`) | Server exposure surface: ports, proxy and TLS configuration, containers (read-only) | Claude |
+
+They test only what a written rules-of-engagement names. See [team/whitehat/README.md](team/whitehat/README.md).
