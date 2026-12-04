@@ -25,6 +25,30 @@ scratch=
 staged=
 ready=0
 start_job
+record_usage() {
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const directory = process.argv[1];
+    const tokens = JSON.parse(fs.readFileSync(0, "utf8"))?.usage?.total_tokens;
+    if (!Number.isSafeInteger(tokens) || tokens <= 0) process.exit(0);
+
+    const monday = new Date(Date.now() + 9 * 60 * 60 * 1000);
+    monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+    const ledger = path.join(directory, monday.toISOString().slice(0, 10) + ".log");
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    // Use a single append write so concurrent runs cannot overwrite each other.
+    // The marker distinguishes a complete count from a short write.
+    const record = Buffer.from("\n" + tokens + ";\n");
+    const fd = fs.openSync(ledger, "a", 0o600);
+    try {
+      if (fs.writeSync(fd, record) !== record.length) process.exitCode = 1;
+    } finally {
+      fs.closeSync(fd);
+    }
+  ' "$team/antigravity-usage" 2>/dev/null <"$scratch/stdout" ||
+    echo 'Could not record Antigravity usage.' >&2
+}
 finalize() {
   local rc=$? state=failed
   if (( ready )) && mv -f -- "$staged" "$report"; then
@@ -38,13 +62,14 @@ finalize() {
     rm -f -- "$report" || :
   fi
   if [[ -n "$staged" ]]; then rm -f -- "$staged" || :; fi
-  if [[ -n "$scratch" ]]; then
-    rm -f -- "$scratch/stdout" "$scratch/stderr" "$scratch/timeout" || :
-    rmdir -- "$scratch" || :
-  fi
   if ! status_row "$state"; then
     echo 'Could not record terminal Antigravity STATUS.' >&2
     state=failed
+  fi
+  if [[ "$state" == done ]]; then record_usage || :; fi
+  if [[ -n "$scratch" ]]; then
+    rm -f -- "$scratch/stdout" "$scratch/stderr" "$scratch/timeout" || :
+    rmdir -- "$scratch" || :
   fi
   printf '%s %s\n' "$state" "$report"
   if (( rc == 0 )) && [[ "$state" != done ]]; then rc=1; fi
