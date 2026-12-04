@@ -37,7 +37,8 @@ record_usage() {
     const ledger = path.join(directory, monday.toISOString().slice(0, 10) + ".log");
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     // Use a single append write so concurrent runs cannot overwrite each other.
-    const record = Buffer.from("\n" + tokens + "\n");
+    // The marker distinguishes a complete count from a short write.
+    const record = Buffer.from("\n" + tokens + ";\n");
     const fd = fs.openSync(ledger, "a", 0o600);
     try {
       if (fs.writeSync(fd, record) !== record.length) process.exitCode = 1;
