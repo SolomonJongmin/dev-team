@@ -1,5 +1,28 @@
 #!/usr/bin/env bash
 # Atomic allocation prevents simultaneous reruns from overwriting reports.
+roster_model() {
+  [[ -f "$team/roster.json" ]] && command -v node >/dev/null || return 0
+  node -e '
+    const fs = require("node:fs");
+    const [file, name, engine] = process.argv.slice(1);
+    let roster;
+    try {
+      roster = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      process.exit(0);
+    }
+    if (!Array.isArray(roster)) process.exit(0);
+    const matches = roster.filter(person => person &&
+      (person.id === name.toLowerCase() || person.name === name));
+    if (matches.length !== 1) process.exit(0);
+    const person = matches[0];
+    if (person.active === true && person.engine === engine &&
+        typeof person.model === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(person.model)) {
+      process.stdout.write(person.model);
+    }
+  ' "$team/roster.json" "$name" "$1"
+}
+
 check_role_fit() {
   [[ "$role" =~ ^[a-z][a-z-]*$ ]] || { echo 'invalid role name' >&2; return 2; }
   case "$role" in researcher|architect|reviewer|qa)

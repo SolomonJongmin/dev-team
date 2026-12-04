@@ -19,7 +19,8 @@ cd "$workdir"
 job_environment
 start_job
 
-model_args=(); [[ -n "${CLAUDE_MODEL:-}" ]] && model_args=(--model "$CLAUDE_MODEL")
+model=${CLAUDE_MODEL-$(roster_model claude)}
+model_args=(); [[ -n "$model" ]] && model_args=(--model "$model")
 perm_args=(--permission-mode auto)
 [[ "${CLAUDE_FULL_ACCESS:-0}" == 1 ]] && perm_args=(--permission-mode bypassPermissions)
 

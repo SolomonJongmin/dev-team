@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "$AGY_TEST_CAPTURE"
+printf '%s\n' '{"status":"SUCCESS","response":"fixture report"}'

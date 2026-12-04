@@ -30,7 +30,8 @@ cd "$workdir"
 job_environment
 start_job
 
-model_args=(-m "${CODEX_MODEL:-gpt-6.1-sol}")
+model=${CODEX_MODEL-$(roster_model codex)}
+model_args=(-m "${model:-gpt-6.1-sol}")
 sandbox_args=(-s workspace-write)
 [[ "${CODEX_FULL_ACCESS:-0}" == 1 ]] && sandbox_args=(--dangerously-bypass-approvals-and-sandbox)
 # CODEX_ADD_DIRS: extra writable dirs for the sandbox, ";"-separated (e.g. a Gradle cache). Not .git — that stays read-only.
