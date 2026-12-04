@@ -125,6 +125,10 @@ node -e '
   ];
   const assignments = envelope.response.matchAll(/\b(?:[\w-]*(?:api[_ -]?key|token|password|secret|credentials?))["\x27\x60]?[ \t]*(?:=|:)[ \t]*["\x27\x60]?([^\s"\x27\x60,;]+)/gi);
   if (credentialPatterns.some(pattern => pattern.test(envelope.response))) process.exit(15);
+  const bearerValues = envelope.response.matchAll(/\bbearer[ \t]+([A-Za-z0-9._~+\/=-]{12,})/gi);
+  for (const [, value] of bearerValues) {
+    if (!/^authentication\.?$/i.test(value)) process.exit(15);
+  }
   for (const [, value] of assignments) {
     if (!/^(?:present|absent)[.!]?$/i.test(value)) process.exit(15);
   }
