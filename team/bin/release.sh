@@ -144,12 +144,22 @@ if [[ ! $base =~ ^[0-9a-f]{40,64}$ || ! $commit =~ ^[0-9a-f]{40,64}$ ||
   echo "Invalid pending release. Inspect $pending before retrying." >&2
   exit 1
 fi
-if [[ $remote != "$base" ]] && ! git merge-base --is-ancestor "$commit" "$remote"; then
-  echo "Origin/main has moved past the pending release. Inspect $pending before retrying." >&2
-  exit 1
-fi
 remote_version=$(git show "$commit:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).version')
 [[ $remote_version == "$version" ]] || { echo "Pending release commit has a different version." >&2; exit 1; }
+if [[ $remote != "$base" ]]; then
+  if git merge-base --is-ancestor "$commit" "$remote"; then
+    :
+  elif [[ $? == 1 ]] && git merge-base --is-ancestor "$base" "$remote" &&
+       [[ ! -e $dest/$artifact && ! -L $dest/$artifact && $(git rev-parse --is-shallow-repository) == false ]]; then
+    abandoned=$(mktemp -d "$dest/.release.abandoned.XXXXXXXX")
+    mv -T -- "$pending" "$abandoned/pending"
+    echo "Origin/main advanced without the pending release. Saved it in $abandoned. Detach at current origin/main and retry." >&2
+    exit 1
+  else
+    echo "Cannot confirm the pending release was unpublished. Inspect $pending before retrying." >&2
+    exit 1
+  fi
+fi
 if [[ $remote != "$base" && $remote != "$commit" ]]; then
   remote_version=$(git show "$remote:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).version')
   [[ $remote_version == "$version" ]] || { echo "Origin/main has a newer release. Inspect $pending." >&2; exit 1; }
@@ -204,7 +214,22 @@ mv -T -- "$staging/releases.json" "$dest/releases.json"
 for file in "${previous[@]}"; do
   mv -T -- "$dest/$file" "$dest/OLD_$file"
 done
-printf '| %s | PL | office-release-%s | built | %s — %s, releases.json |\n' \
-  "$(date +%H:%M)" "$version" "${commit:0:7}" "$artifact" >> "$team/STATUS.md"
+board="$team/STATUS.md"
+recorded=
+if [[ -e $board || -L $board ]]; then
+  if grep -Fq -e " | PL | office-release-$version | built | $commit — " \
+      -e " | PL | office-release-$version | built | ${commit:0:7} — $artifact, releases.json |" -- "$board"; then
+    recorded=yes
+  elif [[ $? != 1 ]]; then
+    exit 1
+  fi
+fi
+if [[ -z $recorded ]]; then
+  printf '| %s | PL | office-release-%s | built | %s — %s, releases.json |\n' \
+    "$(date +%H:%M)" "$version" "$commit" "$artifact" >> "$board"
+fi
+retired=$staging
 rmdir -- "$staging"
-mv -T -- "$pending" "$staging"
+staging=
+mv -T -- "$pending" "$retired"
+staging=$retired

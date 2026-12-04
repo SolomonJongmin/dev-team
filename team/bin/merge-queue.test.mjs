@@ -178,8 +178,11 @@ exec "$real_git" "$@"
   assert.match(run.board, new RegExp(tested.slice(0, 7)));
 });
 
-for (const legacy of [false, true]) {
-  test(`resumes interrupted ${legacy ? 'legacy-name' : 'standard'} publication for the same commit`, t => {
+for (const scenario of ['standard', 'legacy-name', 'competing push']) {
+  const legacy = scenario === 'legacy-name';
+  const race = scenario === 'competing push';
+  test(race ? 'retires a rejected pending release and rebuilds from current main' :
+    `resumes interrupted ${scenario} publication for the same commit`, t => {
     const fixture = setup(t);
     commit(fixture.other, 'package.json', '{\n  "name": "ai-office",\n  "version": "0.1.1"\n}\n');
     commit(fixture.other, '.gitignore', 'dist/\n');
@@ -191,7 +194,7 @@ for (const legacy of [false, true]) {
     const home = path.join(fixture.root, 'home');
     const builds = path.join(home, 'projects', 'ai-office-builds');
     const manifestFile = path.join(builds, 'releases.json');
-    mkdirSync(manifestFile, { recursive: true });
+    mkdirSync(race ? builds : manifestFile, { recursive: true });
     mkdirSync(path.join(home, '.ai-office-release'));
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     writeFileSync(path.join(home, '.ai-office-release', 'key'), privateKey.export({ type: 'pkcs8', format: 'pem' }));
@@ -215,7 +218,7 @@ const bytes = 'installer fixture';
 const releases = [{ commit, name, builtAt, sha256: createHash('sha256').update(bytes).digest('hex') }];
 const signature = sign(null, Buffer.from(JSON.stringify(releases)),
   readFileSync(process.env.OFFICE_RELEASE_KEY)).toString('base64');
-mkdirSync('dist');
+mkdirSync('dist', { recursive: true });
 writeFileSync('dist/' + name, bytes);
 writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
 `);
@@ -229,6 +232,30 @@ writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
       if (result.error) throw result.error;
       return result;
     };
+    if (race) {
+      git(fixture.office, 'fetch', 'origin', 'main');
+      git(fixture.office, 'switch', '-c', 'competing', 'FETCH_HEAD');
+      commit(fixture.office, 'competing.txt', 'competing change\n');
+      const competing = git(fixture.office, 'rev-parse', 'HEAD');
+      const hook = path.join(fixture.other, '.git', 'hooks', 'pre-push');
+      writeFileSync(hook, '#!/bin/sh\ngit -C ../agents/daon/ai-office push origin HEAD:main\n', { mode: 0o755 });
+      const rejected = run([]);
+      assert.notEqual(rejected.status, 0, rejected.stdout + rejected.stderr);
+      assert.match(rejected.stderr, /rejected/);
+      assert.equal(git(fixture.remote, 'rev-parse', 'main'), competing);
+      const pending = path.join(builds, '.release.pending', 'release');
+      assert.match(readFileSync(pending, 'utf8'), new RegExp(base));
+      const retired = run([]);
+      assert.match(retired.stderr, /advanced without the pending release/);
+      assert.throws(() => readFileSync(pending), { code: 'ENOENT' });
+      assert.throws(() => readFileSync(manifestFile), { code: 'ENOENT' });
+      rmSync(hook);
+      git(fixture.other, 'switch', '--detach', competing);
+      const rebuilt = run([]);
+      assert.equal(rebuilt.status, 0, rebuilt.stdout + rebuilt.stderr);
+      assert.equal(git(fixture.remote, 'rev-parse', 'main^'), competing);
+      return;
+    }
     const first = run(legacy ? ['--legacy-name'] : []);
     assert.notEqual(first.status, 0, first.stdout + first.stderr);
     const released = git(fixture.remote, 'rev-parse', 'main');
@@ -247,9 +274,23 @@ writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
       rmSync(lock, { recursive: true });
     }
     git(fixture.other, 'switch', '--detach', base);
+    const board = path.join(fixture.root, 'team', 'STATUS.md');
+    if (!legacy) {
+      const mv = path.join(fixture.bin, 'mv');
+      writeFileSync(mv, `#!/usr/bin/env bash
+if [[ $3 == */.release.pending ]]; then exit 1; fi
+exec "$(type -aP mv | sed -n '2p')" "$@"
+`, { mode: 0o755 });
+      const interrupted = run([]);
+      assert.notEqual(interrupted.status, 0, interrupted.stdout + interrupted.stderr);
+      assert.match(readFileSync(board, 'utf8'), / \| built \| /);
+      assert.ok(readFileSync(path.join(builds, '.release.pending', 'release'), 'utf8'));
+      rmSync(mv);
+    }
     const resumed = run([]);
     assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
     assert.equal(git(fixture.remote, 'rev-parse', 'main'), released);
+    assert.equal(readFileSync(board, 'utf8').match(/ \| built \| /g)?.length, 1);
     assert.match(git(fixture.remote, 'show', 'main:package.json'), /"version": "0\.1\.2"/);
     const { releases, signature } = JSON.parse(readFileSync(manifestFile, 'utf8'));
     assert.equal(releases[0].name, name);
