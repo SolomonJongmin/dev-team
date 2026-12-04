@@ -38,7 +38,7 @@ finalize() {
   fi
   if [[ -n "$staged" ]]; then rm -f -- "$staged" || :; fi
   if [[ -n "$scratch" ]]; then
-    rm -f -- "$scratch/stdout" "$scratch/stderr" || :
+    rm -f -- "$scratch/stdout" "$scratch/stderr" "$scratch/timeout" || :
     rmdir -- "$scratch" || :
   fi
   if ! status_row "$state"; then
@@ -91,10 +91,16 @@ scratch=$(mktemp -d "$TMPDIR/agy.XXXXXX") || block 'Could not allocate temporary
 # https://antigravity.google/docs/cli/headless#permissions-in-headless-mode
 rc=0
 {
-  timeout --kill-after=5s "${seconds}s" agy --mode auto --sandbox --output-format json --print-timeout "${seconds}s" -p "$preamble
+  # Keep GNU timeout's deadline notification separate from engine diagnostics.
+  LC_ALL=C timeout --verbose --kill-after=5s "${seconds}s" bash -c 'exec agy "$@" 2>&3 3>&-' bash \
+    --mode auto --sandbox --output-format json --print-timeout "${seconds}s" -p "$preamble
 
 $brief_text" || rc=$?
-} </dev/null >"$scratch/stdout" 2>"$scratch/stderr"
+} </dev/null >"$scratch/stdout" 3>"$scratch/stderr" 2>"$scratch/timeout"
+
+if grep -q '^timeout: sending signal TERM to command ' "$scratch/timeout"; then
+  block "Antigravity timed out (limit: ${seconds}s)." 124
+fi
 
 # Classify diagnostics without copying raw errors (which can contain credentials).
 result=0
@@ -114,7 +120,7 @@ node -e '
   const credentialPatterns = [
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
     /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/,
-    /\bbearer\s+[A-Za-z0-9._~+\/=-]{12,}/i,
+    /\bauthorization["\x27\x60]?[ \t]*[:=][ \t]*["\x27\x60]?bearer[ \t]+[A-Za-z0-9._~+\/=-]+/i,
     /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/,
   ];
   const assignments = envelope.response.matchAll(/\b(?:[\w-]*(?:api[_ -]?key|token|password|secret|credentials?))["\x27\x60]?[ \t]*(?:=|:)[ \t]*["\x27\x60]?([^\s"\x27\x60,;]+)/gi);
