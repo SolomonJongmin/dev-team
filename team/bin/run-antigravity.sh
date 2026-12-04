@@ -112,13 +112,15 @@ Keep tokens, API keys, passwords, private keys, and other secrets out of logs, t
 Do not commit. Leave changes in the working folder and include one proposed commit message in the report. The PL commits after review."
 
 scratch=$(mktemp -d "$TMPDIR/agy.XXXXXX") || block 'Could not allocate temporary output files.'
+model=$(roster_model antigravity)
+model_args=(); [[ -n "$model" ]] && model_args=(--model "$model")
 # Auto permits workspace edits and routine commands while preserving approval rules.
 # https://antigravity.google/docs/cli/headless#permissions-in-headless-mode
 rc=0
 {
   # Keep GNU timeout's deadline notification separate from engine diagnostics.
   LC_ALL=C timeout --verbose --kill-after=5s "${seconds}s" bash -c 'exec agy "$@" 2>&3 3>&-' bash \
-    --mode auto --sandbox --output-format json --print-timeout "${seconds}s" -p "$preamble
+    "${model_args[@]}" --mode auto --sandbox --output-format json --print-timeout "${seconds}s" -p "$preamble
 
 $brief_text" || rc=$?
 } </dev/null >"$scratch/stdout" 3>"$scratch/stderr" 2>"$scratch/timeout"
