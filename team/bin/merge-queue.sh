@@ -14,7 +14,10 @@ agent=$1 slug=$2
 team=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd -- "$team/../agents/$agent/ai-office"
 lock="$team/.ai-office-queue.lock"
-mkdir -- "$lock" || { echo "AI Office queue is busy: $lock" >&2; exit 1; }
+mkdir -- "$lock" || {
+  echo "AI Office queue is busy: $lock. See release.sh for stale-lock recovery." >&2
+  exit 1
+}
 trap 'rm -f -- "$lock/tests" "$lock/retry"; rmdir -- "$lock"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -106,11 +109,12 @@ for attempt in 0 1 2; do
   check_secrets
   if ! git merge --no-edit "$base"; then
     conflicts=$(git -c core.quotePath=false diff --name-only --diff-filter=U | paste -sd ',' -)
-    if [[ -n $conflicts ]]; then
-      git merge --abort
-      status "$slug-merge" blocked "${conflicts//|/\\|}"
-      exit 2
+    reason=${conflicts:-"git merge failed"}
+    if [[ -e $(git rev-parse --git-path MERGE_HEAD) ]] && ! git merge --abort; then
+      reason+=" (git merge --abort failed; clean the checkout before retrying)"
     fi
+    status "$slug-merge" blocked "${reason//|/\\|}"
+    [[ -z $conflicts ]] || exit 2
     exit 1
   fi
   check_secrets
@@ -121,7 +125,7 @@ for attempt in 0 1 2; do
   fi
   require_clean
   [[ $(git rev-parse HEAD) == "$tested" ]] || { echo "HEAD changed during testing." >&2; exit 1; }
-  if push=$(git -c push.followTags=false push --porcelain --no-follow-tags --recurse-submodules=no origin HEAD:main 2>&1); then
+  if push=$(git -c push.followTags=false push --porcelain --no-follow-tags --recurse-submodules=no origin "$tested:refs/heads/main" 2>&1); then
     printf '%s\n' "$push"
     status "$slug" merged "${tested:0:7} — npm test $main_pass/0 + $qa_pass/0, smoke 12"
     exit 0
