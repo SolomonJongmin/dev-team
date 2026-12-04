@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: bash team/bin/run-antigravity.sh <name> <role> <workdir> <brief>
 # Requires Node.js, GNU timeout, and a signed-in agy on PATH for development jobs.
+# AGY_MODEL overrides the roster model. Set it empty to omit --model.
 # AGY_TIMEOUT_SECONDS defaults to 1800. Completion is printed as "<state> <report>".
 set -euo pipefail
 [[ $# == 4 ]] || { echo 'usage: run-antigravity.sh <name> <role> <workdir> <brief>' >&2; exit 2; }
@@ -87,7 +88,7 @@ Keep tokens, API keys, passwords, private keys, and other secrets out of logs, t
 Do not commit. Leave changes in the working folder and include one proposed commit message in the report. The PL commits after review."
 
 scratch=$(mktemp -d "$TMPDIR/agy.XXXXXX") || block 'Could not allocate temporary output files.'
-model=$(roster_model antigravity)
+model=${AGY_MODEL-$(roster_model antigravity)}
 model_args=(); [[ -n "$model" ]] && model_args=(--model "$model")
 # Auto permits workspace edits and routine commands while preserving approval rules.
 # https://antigravity.google/docs/cli/headless#permissions-in-headless-mode

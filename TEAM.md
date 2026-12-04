@@ -3,6 +3,7 @@
 Repository ownership is under `C:\Users\최종민\projects`. Cross-repository specialists coordinate file assignments with each repository owner.
 
 Engine: all workers and reviewers use **Codex** (default `gpt-6.1-sol`, override with `CODEX_MODEL`). Only the PL uses Claude Code to save Claude usage. If a Claude worker is essential, get user approval and use `run-claude.sh`.
+For `run-antigravity.sh`, `AGY_MODEL` overrides the roster model. An empty override or a missing roster model leaves model selection to the CLI.
 
 | Name | Role (`team/roles/`) | Ownership | Engine |
 |---|---|---|---|

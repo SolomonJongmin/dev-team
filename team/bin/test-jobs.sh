@@ -120,7 +120,7 @@ export CLAUDE_TEST_CAPTURE="$fixture/claude-args"
 claude() { printf '%s\n' "$@" > "$CLAUDE_TEST_CAPTURE"; command claude "$@"; }
 export -f claude
 export AGY_TEST_CAPTURE="$fixture/agy-args"
-unset CODEX_MODEL CLAUDE_MODEL
+unset CODEX_MODEL CLAUDE_MODEL AGY_MODEL
 cat > "$fixture/team/roster.json" <<'JSON'
 [
   {"id":"doyun","name":"도윤","active":true,"engine":"codex","model":"gpt-6.2-sol"},
@@ -150,4 +150,10 @@ check env CLAUDE_MODEL=haiku bash "$fixture/team/bin/run-claude.sh" geonu develo
 check has_model "$CLAUDE_TEST_CAPTURE" --model haiku
 check bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
 check has_model "$AGY_TEST_CAPTURE" --model fixture-model
+check env AGY_MODEL=override-model bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
+check has_model "$AGY_TEST_CAPTURE" --model override-model
+check bash "$fixture/team/bin/run-antigravity.sh" geonu developer "$fixture/work" "$fixture/brief.md"
+check bash -c '! grep -qx -- --model "$AGY_TEST_CAPTURE"'
+check env AGY_MODEL= bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
+check bash -c '! grep -qx -- --model "$AGY_TEST_CAPTURE"'
 printf 'Job launcher checks: %s passed, 0 failed\n' "$passed"
