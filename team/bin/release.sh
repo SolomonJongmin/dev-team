@@ -59,7 +59,22 @@ mkdir -- "$lock" || {
   exit 1
 }
 staging=
-trap 'if [[ -n $staging ]]; then rm -f -- "$staging/"*.exe "$staging/releases.json" "$staging/release"; rmdir -- "$staging"; fi; rmdir -- "$lock"' EXIT
+rollback_commit=
+cleanup() {
+  if [[ -n $rollback_commit ]]; then
+    if [[ $(git rev-parse HEAD) != "$rollback_commit" ]] ||
+       git symbolic-ref -q HEAD >/dev/null ||
+       ! git switch --detach "$base"; then
+      echo "Could not restore the release checkout. Inspect it and detach at origin/main before retrying." >&2
+    fi
+  fi
+  if [[ -n $staging ]]; then
+    rm -f -- "$staging/"*.exe "$staging/releases.json" "$staging/release"
+    rmdir -- "$staging"
+  fi
+  rmdir -- "$lock"
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -111,8 +126,6 @@ if [[ ! -d $pending || ${#release[@]} == 4 ]]; then
     if [[ ${release[2]} != 0.1.0 && ${release[3]} == "AI Office Setup 0.1.0-"* ]]; then
       legacy_name=true
     fi
-    abandoned=$(mktemp -d "$dest/.release.abandoned.XXXXXXXX")
-    mv -T -- "$pending" "$abandoned/pending"
     echo "Pending release has no package validation record. Rebuilding from origin/main." >&2
   fi
 
@@ -143,6 +156,8 @@ NODE
   git add -- package.json
   git commit --only -m "Release $version" -- package.json
   commit=$(git rev-parse HEAD)
+  # Until validated pending metadata is installed, retry from the verified base.
+  rollback_commit=$commit
   [[ $(git diff-tree --no-commit-id --name-only -r "$commit") == package.json ]]
   npm.cmd run dist
   packaged_app=dist/win-unpacked/resources/app
@@ -208,7 +223,13 @@ NODE
   [[ ! -e $dest/$artifact && ! -L $dest/$artifact ]]
   [[ $(git rev-parse HEAD) == "$commit" && $(git rev-parse HEAD^) == "$base" ]]
   printf '%s\n' "$base" "$commit" "$version" "$artifact" "$validated_hash" > "$staging/release"
+  if [[ -d $pending ]]; then
+    # Keep the old record, including its naming mode, through a failed rebuild.
+    abandoned=$(mktemp -d "$dest/.release.abandoned.XXXXXXXX")
+    mv -T -- "$pending" "$abandoned/pending"
+  fi
   mv -T -- "$staging" "$pending"
+  rollback_commit=
   staging=
 fi
 
