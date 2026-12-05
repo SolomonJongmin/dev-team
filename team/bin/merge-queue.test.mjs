@@ -178,17 +178,25 @@ exec "$real_git" "$@"
   assert.match(run.board, new RegExp(tested.slice(0, 7)));
 });
 
-for (const scenario of ['standard', 'legacy-name', 'competing push', 'missing dependency', 'failed import']) {
+for (const scenario of ['standard', 'legacy-name', 'competing push', 'old pending', 'missing dependency',
+  'partial dependency', 'failed import', 'child environment']) {
   const legacy = scenario === 'legacy-name';
   const race = scenario === 'competing push';
-  const rejectedBuild = scenario === 'missing dependency' || scenario === 'failed import';
+  const oldPending = scenario === 'old pending';
+  const childEnvironment = scenario === 'child environment';
+  const rejectedBuild = ['missing dependency', 'partial dependency', 'failed import'].includes(scenario);
   const title = rejectedBuild ? `blocks publication on ${scenario}` :
     race ? 'retires a rejected pending release and rebuilds from current main' :
-      `resumes interrupted ${scenario} publication for the same commit`;
+      oldPending ? 'rebuilds an old pending release before publication' :
+        childEnvironment ? 'publishes with no signing-key variable in install or import children' :
+          `resumes interrupted ${scenario} publication for the same commit`;
   test(title, t => {
     const fixture = setup(t);
     commit(fixture.other, 'package.json', JSON.stringify({
-      name: 'ai-office', version: '0.1.1', dependencies: { 'smol-toml': '1.9.1' },
+      name: 'ai-office', version: '0.1.1',
+      dependencies: scenario === 'partial dependency'
+        ? { 'smol-toml': '1.9.1', 'other-runtime': '1.0.0' }
+        : { 'smol-toml': '1.9.1' },
     }, null, 2) + '\n');
     commit(fixture.other, '.gitignore', 'dist/\n');
     git(fixture.other, 'push', 'origin', 'main');
@@ -199,7 +207,7 @@ for (const scenario of ['standard', 'legacy-name', 'competing push', 'missing de
     const home = path.join(fixture.root, 'home');
     const builds = path.join(home, 'projects', 'ai-office-builds');
     const manifestFile = path.join(builds, 'releases.json');
-    mkdirSync(race || rejectedBuild ? builds : manifestFile, { recursive: true });
+    mkdirSync(race || rejectedBuild || oldPending || childEnvironment ? builds : manifestFile, { recursive: true });
     mkdirSync(path.join(home, '.ai-office-release'));
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     writeFileSync(path.join(home, '.ai-office-release', 'key'), privateKey.export({ type: 'pkcs8', format: 'pem' }));
@@ -213,12 +221,13 @@ for (const scenario of ['standard', 'legacy-name', 'competing push', 'missing de
     }
     writeFileSync(path.join(fixture.bin, 'dist-fixture.cjs'), `
 const { execFileSync } = require('node:child_process');
-const { copyFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { createHash, sign } = require('node:crypto');
 const { join } = require('node:path');
 const ciMarker = join(__dirname, 'ci-ran');
 if (process.argv[2] === 'ci') {
-  writeFileSync(ciMarker, '');
+  if ('OFFICE_RELEASE_KEY' in process.env) throw new Error('Unexpected signing-key variable');
+  appendFileSync(ciMarker, 'ci\\n');
   return;
 }
 readFileSync(ciMarker);
@@ -226,21 +235,28 @@ const { version } = require(process.cwd() + '/package.json');
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim().slice(0, 7);
 const builtAt = 1796357533249;
 const name = 'AI Office Setup ' + version + '-' + commit + '-20261204-' + builtAt + '.exe';
-const bytes = 'installer fixture';
+const bytes = ${JSON.stringify(oldPending)} ? readFileSync(ciMarker, 'utf8') : 'installer fixture';
 const releases = [{ commit, name, builtAt, sha256: createHash('sha256').update(bytes).digest('hex') }];
 const signature = sign(null, Buffer.from(JSON.stringify(releases)),
-  readFileSync(process.env.OFFICE_RELEASE_KEY)).toString('base64');
+  readFileSync(join(__dirname, '../../home/.ai-office-release/key'))).toString('base64');
 const unpacked = 'dist/win-unpacked';
 const app = unpacked + '/resources/app';
 const dependency = app + '/node_modules/smol-toml';
 mkdirSync(dependency, { recursive: true });
 if (${JSON.stringify(scenario)} !== 'missing dependency') {
-  writeFileSync(dependency + '/package.json', JSON.stringify({ exports: './index.mjs' }));
+  writeFileSync(dependency + '/package.json',
+    JSON.stringify({ exports: { '.': './index.mjs', './*': './*.mjs' } }));
   writeFileSync(dependency + '/index.mjs', 'export {}');
+}
+if (${JSON.stringify(scenario)} === 'partial dependency') {
+  const partial = app + '/node_modules/other-runtime';
+  mkdirSync(partial, { recursive: true });
+  writeFileSync(partial + '/package.json', JSON.stringify({ exports: './missing.mjs' }));
 }
 mkdirSync(app + '/adapter', { recursive: true });
 writeFileSync(app + '/adapter/server.mjs', ${JSON.stringify(
-  scenario === 'failed import' ? "throw new Error('adapter fixture failure');" : "import 'smol-toml';"
+  "if ('OFFICE_RELEASE_KEY' in process.env) throw new Error('Unexpected signing-key variable');\n" +
+  (scenario === 'failed import' ? "throw new Error('adapter fixture failure: ' + import.meta.url);" : "import 'smol-toml';")
 )});
 copyFileSync(process.execPath, unpacked + '/AI Office.exe');
 writeFileSync('dist/' + name, bytes);
@@ -251,7 +267,8 @@ writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
         'export PATH="$PWD/team/bin:$PATH" HOME="$PWD/home" USERPROFILE="$PWD/home"; ' +
         'cd other && bash ../team/bin/release.sh "$@"', 'release-fixture', ...option], {
         cwd: fixture.root, encoding: 'utf8',
-        env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(temp, 'no-git-config') },
+        env: { ...process.env, OFFICE_RELEASE_KEY: 'fixture-sentinel', GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: path.join(temp, 'no-git-config') },
       });
       if (result.error) throw result.error;
       return result;
@@ -259,12 +276,49 @@ writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
     if (rejectedBuild) {
       const result = run([]);
       assert.equal(result.status, 1, result.stdout + result.stderr);
-      assert.match(result.stderr, scenario === 'missing dependency'
-        ? /Missing packaged AI Office dependencies: smol-toml/
-        : /Packaged AI Office adapter import failed/);
+      if (scenario === 'failed import') {
+        assert.match(result.stderr, /^Packaged AI Office adapter import failed\. Check the local import log and rebuild\.$/m);
+        assert.doesNotMatch(result.stdout + result.stderr, /adapter fixture failure|file:\/\//);
+        const dist = path.join(fixture.other, 'dist');
+        const log = readdirSync(dist).find(name => /^adapter-import\..*\.log$/.test(name));
+        assert.ok(log);
+        assert.match(readFileSync(path.join(dist, log), 'utf8'), /adapter fixture failure: file:\/\//);
+      } else {
+        const missing = scenario === 'partial dependency' ? 'other-runtime' : 'smol-toml';
+        assert.ok(result.stderr.includes(`Missing packaged AI Office dependencies: ${missing}.`));
+      }
       assert.equal(git(fixture.remote, 'rev-parse', 'main'), base);
       assert.throws(() => readFileSync(manifestFile), { code: 'ENOENT' });
       assert.deepEqual(readdirSync(builds), ['previous.exe']);
+      return;
+    }
+    if (childEnvironment) {
+      const result = run([]);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(git(fixture.remote, 'rev-parse', 'main^'), base);
+      return;
+    }
+    if (oldPending) {
+      const hook = path.join(fixture.other, '.git', 'hooks', 'pre-push');
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const interrupted = run([]);
+      assert.notEqual(interrupted.status, 0, interrupted.stdout + interrupted.stderr);
+      const metadata = path.join(builds, '.release.pending', 'release');
+      const [parent, commit, version, artifact, hash] = readFileSync(metadata, 'utf8').trimEnd().split('\n');
+      assert.match(hash, /^[a-f0-9]{64}$/);
+      rmSync(hook);
+      writeFileSync(metadata, [parent, commit, version, artifact, '0'.repeat(64), ''].join('\n'));
+      const rejected = run([]);
+      assert.notEqual(rejected.status, 0, rejected.stdout + rejected.stderr);
+      assert.match(rejected.stderr, /Pending installer or release manifest failed verification/);
+      assert.equal(git(fixture.remote, 'rev-parse', 'main'), base);
+      assert.throws(() => readFileSync(manifestFile), { code: 'ENOENT' });
+      writeFileSync(metadata, [parent, commit, version, artifact, ''].join('\n'));
+      const rebuilt = run([]);
+      assert.equal(rebuilt.status, 0, rebuilt.stdout + rebuilt.stderr);
+      assert.match(rebuilt.stderr, /no package validation record/);
+      const { releases } = JSON.parse(readFileSync(manifestFile, 'utf8'));
+      assert.equal(readFileSync(path.join(builds, releases[0].name), 'utf8'), 'ci\nci\n');
       return;
     }
     if (race) {

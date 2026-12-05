@@ -1,15 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset OFFICE_RELEASE_KEY
 
 check_packaged_dependencies() {
   node - "$1" <<'NODE'
-const { readFileSync, statSync } = require('node:fs');
-const { join } = require('node:path');
+const { globSync, readFileSync, realpathSync, statSync } = require('node:fs');
+const { isAbsolute, join, relative, sep } = require('node:path');
 const { dependencies } = JSON.parse(readFileSync('package.json', 'utf8'));
+const app = realpathSync(process.argv[2]);
+function isPackagedFile(file) {
+  if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+  const location = relative(app, realpathSync(file));
+  return !isAbsolute(location) && location.split(sep)[0] !== '..';
+}
+function exportTargets(value) {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value)
+    .filter(([key]) => key !== 'types' && !key.startsWith('types@'))
+    .flatMap(([, target]) => exportTargets(target));
+}
 const missing = Object.keys(dependencies ?? {}).filter(name => {
-  const dir = join(process.argv[2], 'node_modules', name);
-  return !statSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
-    !statSync(join(dir, 'package.json'), { throwIfNoEntry: false })?.isFile();
+  const dir = join(app, 'node_modules', name);
+  const manifest = join(dir, 'package.json');
+  if (!isPackagedFile(manifest)) return true;
+  const { main, exports } = JSON.parse(readFileSync(manifest, 'utf8'));
+  const targets = exportTargets(exports);
+  if (main || exports == null) targets.push(main || 'index.js');
+  return !targets.length || targets.some(target => {
+    if (isAbsolute(target)) return true;
+    const files = target.includes('*') ? globSync(target, { cwd: dir }) : [target];
+    return !files.some(file => isPackagedFile(join(dir, file)));
+  });
 });
 if (missing.length) {
   console.error(`Missing packaged AI Office dependencies: ${missing.join(', ')}. Fix packaging and rebuild before publishing.`);
@@ -52,19 +74,46 @@ if [[ ! -f $key || ! -r $key || ! -s $key ]]; then
   echo "AI Office release signing key absent or unreadable." >&2
   exit 1
 fi
-export OFFICE_RELEASE_KEY
-OFFICE_RELEASE_KEY=$(cygpath -aw "$key")
+signing_key=$(cygpath -aw "$key")
 
-if [[ ! -d $pending ]]; then
+if [[ -d $pending ]]; then
+  if ! mapfile -t release < "$pending/release" || [[ ${#release[@]} != 4 && ${#release[@]} != 5 ]]; then
+    echo "Invalid pending release metadata. Inspect $pending before retrying." >&2
+    exit 1
+  fi
+fi
+
+if [[ ! -d $pending || ${#release[@]} == 4 ]]; then
   changes=$(git status --porcelain --untracked-files=all)
   if [[ -n $changes || -e $(git rev-parse --git-path MERGE_HEAD) ]] || git symbolic-ref -q HEAD >/dev/null; then
     echo "Use a clean, detached AI Office main copy." >&2
     exit 1
   fi
   base=$remote
+  if [[ -d $pending ]]; then
+    # An older pending release never recorded the packaged dependency checks.
+    old_base=${release[0]}
+    old_commit=${release[1]}
+    head=$(git rev-parse HEAD)
+    if [[ $head != "$base" && ( $head == "$old_base" || $head == "$old_commit" ) &&
+          $old_base =~ ^[0-9a-f]{40,64}$ && $old_commit =~ ^[0-9a-f]{40,64}$ &&
+          $(git rev-parse "$old_commit^") == "$old_base" &&
+          $(git diff-tree --no-commit-id --name-only -r "$old_commit") == package.json ]] &&
+       git merge-base --is-ancestor "$old_base" "$base"; then
+      git switch --detach "$base"
+    fi
+  fi
   if [[ $(git rev-parse HEAD) != "$base" ]]; then
     echo "Detach at the current origin/main and retry." >&2
     exit 1
+  fi
+  if [[ -d $pending ]]; then
+    if [[ ${release[2]} != 0.1.0 && ${release[3]} == "AI Office Setup 0.1.0-"* ]]; then
+      legacy_name=true
+    fi
+    abandoned=$(mktemp -d "$dest/.release.abandoned.XXXXXXXX")
+    mv -T -- "$pending" "$abandoned/pending"
+    echo "Pending release has no package validation record. Rebuilding from origin/main." >&2
   fi
 
   npm.cmd ci
@@ -98,16 +147,18 @@ NODE
   npm.cmd run dist
   packaged_app=dist/win-unpacked/resources/app
   check_packaged_dependencies "$packaged_app"
+  import_log=$(umask 077; mktemp "$PWD/dist/adapter-import.XXXXXXXX.log")
   (
     cd -- "$packaged_app"
     # The adapter only listens when executed directly.
-    if ! ELECTRON_RUN_AS_NODE=1 "../../AI Office.exe" --input-type=module -e "await import('./adapter/server.mjs')"; then
-      echo "Packaged AI Office adapter import failed. Fix the build before publishing." >&2
+    if ! ELECTRON_RUN_AS_NODE=1 "../../AI Office.exe" --input-type=module -e "await import('./adapter/server.mjs')" >"$import_log" 2>&1; then
+      echo "Packaged AI Office adapter import failed. Check the local import log and rebuild." >&2
       exit 1
     fi
   )
+  rm -f -- "$import_log"
 
-  source=$(node - "$version" "$commit" <<'NODE'
+  validated=$(OFFICE_RELEASE_KEY="$signing_key" node - "$version" "$commit" <<'NODE'
 const { readFileSync } = require('node:fs');
 const { createHash, createPublicKey, verify } = require('node:crypto');
 const [version, commit] = process.argv.slice(2);
@@ -122,8 +173,11 @@ if (!signature || !verify(null, Buffer.from(JSON.stringify(releases)), publicKey
   throw new Error('Expected a signed installer and matching release manifest for this commit.');
 }
 console.log(entry.name);
+console.log(entry.sha256);
 NODE
   )
+  source=${validated%$'\n'*}
+  validated_hash=${validated##*$'\n'}
 
   artifact=$source
   if $legacy_name; then
@@ -140,7 +194,7 @@ NODE
   if $legacy_name; then
     (
       cd -- "$staging"
-      node - "$artifact" <<'NODE'
+      OFFICE_RELEASE_KEY="$signing_key" node - "$artifact" <<'NODE'
 const { readFileSync, writeFileSync } = require('node:fs');
 const { sign } = require('node:crypto');
 const manifest = JSON.parse(readFileSync('releases.json', 'utf8'));
@@ -153,12 +207,12 @@ NODE
   fi
   [[ ! -e $dest/$artifact && ! -L $dest/$artifact ]]
   [[ $(git rev-parse HEAD) == "$commit" && $(git rev-parse HEAD^) == "$base" ]]
-  printf '%s\n' "$base" "$commit" "$version" "$artifact" > "$staging/release"
+  printf '%s\n' "$base" "$commit" "$version" "$artifact" "$validated_hash" > "$staging/release"
   mv -T -- "$staging" "$pending"
   staging=
 fi
 
-if ! mapfile -t release < "$pending/release" || [[ ${#release[@]} != 4 ]]; then
+if ! mapfile -t release < "$pending/release" || [[ ${#release[@]} != 5 ]]; then
   echo "Invalid pending release metadata. Inspect $pending before retrying." >&2
   exit 1
 fi
@@ -194,14 +248,14 @@ if [[ $remote != "$base" && $remote != "$commit" ]]; then
 fi
 (
   cd -- "$pending"
-  node - "$artifact" "${commit:0:7}" <<'NODE'
+  OFFICE_RELEASE_KEY="$signing_key" node - "$artifact" "${commit:0:7}" "${release[4]}" <<'NODE'
 const { readFileSync } = require('node:fs');
 const { createHash, createPublicKey, verify } = require('node:crypto');
-const [artifact, commit] = process.argv.slice(2);
+const [artifact, commit, validatedHash] = process.argv.slice(2);
 const { releases, signature } = JSON.parse(readFileSync('releases.json', 'utf8'));
 const key = createPublicKey(readFileSync(process.env.OFFICE_RELEASE_KEY));
 const entry = releases[0];
-if (entry?.name !== artifact || entry.commit !== commit ||
+if (entry?.name !== artifact || entry.commit !== commit || entry.sha256 !== validatedHash ||
     !verify(null, Buffer.from(JSON.stringify(releases)), key, Buffer.from(signature, 'base64')) ||
     createHash('sha256').update(readFileSync(artifact)).digest('hex') !== entry.sha256) {
   throw new Error('Pending installer or release manifest failed verification.');
