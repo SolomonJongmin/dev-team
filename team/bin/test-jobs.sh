@@ -116,4 +116,44 @@ check cmp "$review_report.final.txt" "$review_report"
 printf '| date | name | overlap | running | old |\n| date | name | overlap | running | new |\n| date | name | overlap | blocked | new |\n| date | name | overlap | done | old |\n' >> "$fixture/team/STATUS.md"
 rc=0; bash "$fixture/team/bin/wait-job.sh" overlap || rc=$?
 check test "$rc" = 1
+export CLAUDE_TEST_CAPTURE="$fixture/claude-args"
+claude() { printf '%s\n' "$@" > "$CLAUDE_TEST_CAPTURE"; command claude "$@"; }
+export -f claude
+export AGY_TEST_CAPTURE="$fixture/agy-args"
+unset CODEX_MODEL CLAUDE_MODEL AGY_MODEL
+cat > "$fixture/team/roster.json" <<'JSON'
+[
+  {"id":"doyun","name":"도윤","active":true,"engine":"codex","model":"gpt-6.2-sol"},
+  {"id":"geonu","name":"건우","active":true,"engine":"claude","model":"sonnet"},
+  {"id":"siwoo","name":"시우","active":true,"engine":"antigravity","model":"fixture-model"},
+  {"id":"jun","name":"준","active":false,"engine":"codex","model":"gpt-6.2-astra"},
+  {"id":"ria","name":"리아","active":true,"engine":"codex","model":"--help"}
+]
+JSON
+has_model() {
+  awk -v flag="$2" -v model="$3" 'previous == flag && $0 == model { found = 1 }
+    { previous = $0 } END { exit !found }' "$1"
+}
+run
+check test "$rc" = 0
+check has_model "$CODEX_TEST_CAPTURE" -m gpt-6.2-sol
+CODEX_MODEL=gpt-6.2-astra run
+check test "$rc" = 0
+check has_model "$CODEX_TEST_CAPTURE" -m gpt-6.2-astra
+for name in jun ria geonu; do
+  check bash "$fixture/team/bin/run-codex.sh" "$name" developer "$fixture/work" "$fixture/brief.md"
+  check has_model "$CODEX_TEST_CAPTURE" -m gpt-6.1-sol
+done
+check bash "$fixture/team/bin/run-claude.sh" 건우 developer "$fixture/work" "$fixture/brief.md"
+check has_model "$CLAUDE_TEST_CAPTURE" --model sonnet
+check env CLAUDE_MODEL=haiku bash "$fixture/team/bin/run-claude.sh" geonu developer "$fixture/work" "$fixture/brief.md"
+check has_model "$CLAUDE_TEST_CAPTURE" --model haiku
+check bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
+check has_model "$AGY_TEST_CAPTURE" --model fixture-model
+check env AGY_MODEL=override-model bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
+check has_model "$AGY_TEST_CAPTURE" --model override-model
+check bash "$fixture/team/bin/run-antigravity.sh" geonu developer "$fixture/work" "$fixture/brief.md"
+check bash -c '! grep -qx -- --model "$AGY_TEST_CAPTURE"'
+check env AGY_MODEL= bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
+check bash -c '! grep -qx -- --model "$AGY_TEST_CAPTURE"'
 printf 'Job launcher checks: %s passed, 0 failed\n' "$passed"
