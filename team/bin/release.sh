@@ -1,6 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+check_packaged_dependencies() {
+  node - "$1" <<'NODE'
+const { readFileSync, statSync } = require('node:fs');
+const { join } = require('node:path');
+const { dependencies } = JSON.parse(readFileSync('package.json', 'utf8'));
+const missing = Object.keys(dependencies ?? {}).filter(name => {
+  const dir = join(process.argv[2], 'node_modules', name);
+  return !statSync(dir, { throwIfNoEntry: false })?.isDirectory() ||
+    !statSync(join(dir, 'package.json'), { throwIfNoEntry: false })?.isFile();
+});
+if (missing.length) {
+  console.error(`Missing packaged AI Office dependencies: ${missing.join(', ')}. Fix packaging and rebuild before publishing.`);
+  process.exitCode = 1;
+}
+NODE
+}
+
 legacy_name=false
 if [[ $# == 1 && $1 == --legacy-name ]]; then
   legacy_name=true
@@ -50,6 +67,7 @@ if [[ ! -d $pending ]]; then
     exit 1
   fi
 
+  npm.cmd ci
   version=$(node <<'NODE'
 const fs = require('node:fs');
 const source = fs.readFileSync('package.json', 'utf8');
@@ -78,6 +96,16 @@ NODE
   commit=$(git rev-parse HEAD)
   [[ $(git diff-tree --no-commit-id --name-only -r "$commit") == package.json ]]
   npm.cmd run dist
+  packaged_app=dist/win-unpacked/resources/app
+  check_packaged_dependencies "$packaged_app"
+  (
+    cd -- "$packaged_app"
+    # The adapter only listens when executed directly.
+    if ! ELECTRON_RUN_AS_NODE=1 "../../AI Office.exe" --input-type=module -e "await import('./adapter/server.mjs')"; then
+      echo "Packaged AI Office adapter import failed. Fix the build before publishing." >&2
+      exit 1
+    fi
+  )
 
   source=$(node - "$version" "$commit" <<'NODE'
 const { readFileSync } = require('node:fs');

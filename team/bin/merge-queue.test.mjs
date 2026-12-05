@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, verify } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -178,13 +178,18 @@ exec "$real_git" "$@"
   assert.match(run.board, new RegExp(tested.slice(0, 7)));
 });
 
-for (const scenario of ['standard', 'legacy-name', 'competing push']) {
+for (const scenario of ['standard', 'legacy-name', 'competing push', 'missing dependency', 'failed import']) {
   const legacy = scenario === 'legacy-name';
   const race = scenario === 'competing push';
-  test(race ? 'retires a rejected pending release and rebuilds from current main' :
-    `resumes interrupted ${scenario} publication for the same commit`, t => {
+  const rejectedBuild = scenario === 'missing dependency' || scenario === 'failed import';
+  const title = rejectedBuild ? `blocks publication on ${scenario}` :
+    race ? 'retires a rejected pending release and rebuilds from current main' :
+      `resumes interrupted ${scenario} publication for the same commit`;
+  test(title, t => {
     const fixture = setup(t);
-    commit(fixture.other, 'package.json', '{\n  "name": "ai-office",\n  "version": "0.1.1"\n}\n');
+    commit(fixture.other, 'package.json', JSON.stringify({
+      name: 'ai-office', version: '0.1.1', dependencies: { 'smol-toml': '1.9.1' },
+    }, null, 2) + '\n');
     commit(fixture.other, '.gitignore', 'dist/\n');
     git(fixture.other, 'push', 'origin', 'main');
     const base = git(fixture.other, 'rev-parse', 'HEAD');
@@ -194,22 +199,29 @@ for (const scenario of ['standard', 'legacy-name', 'competing push']) {
     const home = path.join(fixture.root, 'home');
     const builds = path.join(home, 'projects', 'ai-office-builds');
     const manifestFile = path.join(builds, 'releases.json');
-    mkdirSync(race ? builds : manifestFile, { recursive: true });
+    mkdirSync(race || rejectedBuild ? builds : manifestFile, { recursive: true });
     mkdirSync(path.join(home, '.ai-office-release'));
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     writeFileSync(path.join(home, '.ai-office-release', 'key'), privateKey.export({ type: 'pkcs8', format: 'pem' }));
     writeFileSync(path.join(builds, 'previous.exe'), 'previous');
     const launcher = process.platform === 'win32'
-      ? '@echo off\r\nnode "%~dp0dist-fixture.cjs"\r\n'
-      : '#!/usr/bin/env bash\nexec node "$(dirname "$0")/dist-fixture.cjs"\n';
+      ? '@echo off\r\nnode "%~dp0dist-fixture.cjs" %*\r\n'
+      : '#!/usr/bin/env bash\nexec node "$(dirname "$0")/dist-fixture.cjs" "$@"\n';
     writeFileSync(path.join(fixture.bin, 'npm.cmd'), launcher, { mode: 0o755 });
     if (process.platform !== 'win32') {
       writeFileSync(path.join(fixture.bin, 'cygpath'), '#!/bin/sh\nprintf "%s\\n" "$2"\n', { mode: 0o755 });
     }
     writeFileSync(path.join(fixture.bin, 'dist-fixture.cjs'), `
 const { execFileSync } = require('node:child_process');
-const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { copyFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { createHash, sign } = require('node:crypto');
+const { join } = require('node:path');
+const ciMarker = join(__dirname, 'ci-ran');
+if (process.argv[2] === 'ci') {
+  writeFileSync(ciMarker, '');
+  return;
+}
+readFileSync(ciMarker);
 const { version } = require(process.cwd() + '/package.json');
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim().slice(0, 7);
 const builtAt = 1796357533249;
@@ -218,7 +230,19 @@ const bytes = 'installer fixture';
 const releases = [{ commit, name, builtAt, sha256: createHash('sha256').update(bytes).digest('hex') }];
 const signature = sign(null, Buffer.from(JSON.stringify(releases)),
   readFileSync(process.env.OFFICE_RELEASE_KEY)).toString('base64');
-mkdirSync('dist', { recursive: true });
+const unpacked = 'dist/win-unpacked';
+const app = unpacked + '/resources/app';
+const dependency = app + '/node_modules/smol-toml';
+mkdirSync(dependency, { recursive: true });
+if (${JSON.stringify(scenario)} !== 'missing dependency') {
+  writeFileSync(dependency + '/package.json', JSON.stringify({ exports: './index.mjs' }));
+  writeFileSync(dependency + '/index.mjs', 'export {}');
+}
+mkdirSync(app + '/adapter', { recursive: true });
+writeFileSync(app + '/adapter/server.mjs', ${JSON.stringify(
+  scenario === 'failed import' ? "throw new Error('adapter fixture failure');" : "import 'smol-toml';"
+)});
+copyFileSync(process.execPath, unpacked + '/AI Office.exe');
 writeFileSync('dist/' + name, bytes);
 writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
 `);
@@ -232,6 +256,17 @@ writeFileSync('dist/releases.json', JSON.stringify({ releases, signature }));
       if (result.error) throw result.error;
       return result;
     };
+    if (rejectedBuild) {
+      const result = run([]);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, scenario === 'missing dependency'
+        ? /Missing packaged AI Office dependencies: smol-toml/
+        : /Packaged AI Office adapter import failed/);
+      assert.equal(git(fixture.remote, 'rev-parse', 'main'), base);
+      assert.throws(() => readFileSync(manifestFile), { code: 'ENOENT' });
+      assert.deepEqual(readdirSync(builds), ['previous.exe']);
+      return;
+    }
     if (race) {
       git(fixture.office, 'fetch', 'origin', 'main');
       git(fixture.office, 'switch', '-c', 'competing', 'FETCH_HEAD');
