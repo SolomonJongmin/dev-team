@@ -73,7 +73,7 @@ NODE
 
 stage_release_bundles() {
   OFFICE_RELEASE_KEY="$signing_key" node - "$@" <<'NODE'
-const { lstatSync, readFileSync, writeFileSync } = require('node:fs');
+const { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, writeFileSync } = require('node:fs');
 const { createHash, createPublicKey, verify } = require('node:crypto');
 const { join } = require('node:path');
 const [source, target, manifest] = process.argv.slice(2);
@@ -99,11 +99,28 @@ for (const [kind, limit] of [['web', 96], ['adapter', 32]]) {
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`Missing regular release bundle: ${bundle.name}`);
   }
-  const bytes = readFileSync(file);
-  if (bytes.length !== bundle.size || createHash('sha256').update(bytes).digest('hex') !== bundle.sha256) {
-    throw new Error(`Release bundle size or SHA-256 mismatch: ${bundle.name}`);
+  const mismatch = `Release bundle size or SHA-256 mismatch: ${bundle.name}`;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`Missing regular release bundle: ${bundle.name}`);
+    if (stat.size !== bundle.size) throw new Error(mismatch);
+    // Read at most one byte past the signed size to detect growth after fstat.
+    const bytes = Buffer.allocUnsafe(bundle.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const count = readSync(fd, bytes, length, bytes.length - length, null);
+      if (count === 0) break;
+      length += count;
+    }
+    const content = bytes.subarray(0, length);
+    if (length !== bundle.size || createHash('sha256').update(content).digest('hex') !== bundle.sha256) {
+      throw new Error(mismatch);
+    }
+    writeFileSync(join(target, bundle.name), content, { flag: 'wx' });
+  } finally {
+    closeSync(fd);
   }
-  writeFileSync(join(target, bundle.name), bytes, { flag: 'wx' });
 }
 NODE
 }
@@ -337,13 +354,16 @@ if [[ $remote != "$base" && $remote != "$commit" ]]; then
   remote_version=$(git show "$remote:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).version')
   [[ $remote_version == "$version" ]] || { echo "Origin/main has a newer release. Inspect $pending." >&2; exit 1; }
 fi
+# Bind the pending installer and bundles to the manifest copy that will be published.
+staging=$(mktemp -d "$dest/.release.XXXXXXXX")
+cp -- "$pending/releases.json" "$staging/releases.json"
 (
   cd -- "$pending"
-  OFFICE_RELEASE_KEY="$signing_key" node - "$artifact" "${commit:0:7}" "${release[4]}" <<'NODE'
+  OFFICE_RELEASE_KEY="$signing_key" node - "$artifact" "${commit:0:7}" "${release[4]}" "$staging/releases.json" <<'NODE'
 const { readFileSync } = require('node:fs');
 const { createHash, createPublicKey, verify } = require('node:crypto');
-const [artifact, commit, validatedHash] = process.argv.slice(2);
-const { releases, signature } = JSON.parse(readFileSync('releases.json', 'utf8'));
+const [artifact, commit, validatedHash, manifest] = process.argv.slice(2);
+const { releases, signature } = JSON.parse(readFileSync(manifest, 'utf8'));
 const key = createPublicKey(readFileSync(process.env.OFFICE_RELEASE_KEY));
 const entry = releases[0];
 if (entry?.name !== artifact || entry.commit !== commit || entry.sha256 !== validatedHash ||
@@ -374,8 +394,6 @@ if [[ -e $dest/$artifact || -L $dest/$artifact ]]; then
 fi
 # Keep the staged copies intact until publication, archival and status succeed.
 # The moves are on the destination filesystem and fail if a target is a directory.
-staging=$(mktemp -d "$dest/.release.XXXXXXXX")
-cp -- "$pending/releases.json" "$staging/releases.json"
 stage_release_bundles "$pending" "$staging" "$staging/releases.json"
 bundles=("$staging/"office-{web,adapter}-*.json)
 for bundle in "${bundles[@]}"; do
