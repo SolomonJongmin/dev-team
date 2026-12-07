@@ -40,6 +40,74 @@ if (missing.length) {
 NODE
 }
 
+seed_release_history() {
+  OFFICE_RELEASE_KEY="$signing_key" node - "$dest" <<'NODE'
+const { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } = require('node:fs');
+const { createPublicKey, verify } = require('node:crypto');
+const { join } = require('node:path');
+const path = join(process.argv[2], 'releases.json');
+const output = 'dist/releases.json';
+const key = createPublicKey(readFileSync(process.env.OFFICE_RELEASE_KEY));
+let history;
+if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+  const bytes = readFileSync(path);
+  try {
+    const { releases, signature } = JSON.parse(bytes) ?? {};
+    if (Array.isArray(releases) && typeof signature === 'string' &&
+        /^[A-Za-z0-9+/]{86}==$/.test(signature) && key.asymmetricKeyType === 'ed25519' &&
+        verify(null, Buffer.from(JSON.stringify(releases)), key, Buffer.from(signature, 'base64'))) {
+      history = bytes;
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+}
+// Never let the build use stale local history when the destination has no trusted history.
+if (lstatSync(output, { throwIfNoEntry: false })) unlinkSync(output);
+if (history) {
+  mkdirSync('dist', { recursive: true });
+  writeFileSync(output, history, { flag: 'wx' });
+}
+NODE
+}
+
+stage_release_bundles() {
+  OFFICE_RELEASE_KEY="$signing_key" node - "$@" <<'NODE'
+const { lstatSync, readFileSync, writeFileSync } = require('node:fs');
+const { createHash, createPublicKey, verify } = require('node:crypto');
+const { join } = require('node:path');
+const [source, target, manifest] = process.argv.slice(2);
+const { releases, signature } = JSON.parse(readFileSync(manifest, 'utf8'));
+const key = createPublicKey(readFileSync(process.env.OFFICE_RELEASE_KEY));
+if (!Array.isArray(releases) || !releases[0] || typeof signature !== 'string' ||
+    !verify(null, Buffer.from(JSON.stringify(releases)), key, Buffer.from(signature, 'base64'))) {
+  throw new Error('Cannot stage bundles from an unverified release manifest.');
+}
+const entry = releases[0];
+for (const [kind, limit] of [['web', 96], ['adapter', 32]]) {
+  const field = kind + 'Bundle';
+  if (!Object.hasOwn(entry, field)) continue;
+  const bundle = entry[field];
+  const sequence = entry.releaseScopes?.sequence;
+  if (!Number.isSafeInteger(sequence) || sequence < 1 ||
+      bundle?.name !== `office-${kind}-${sequence}.json` ||
+      !Number.isSafeInteger(bundle.size) || bundle.size < 1 || bundle.size > limit * 1024 ** 2 ||
+      !/^[a-f0-9]{64}$/.test(bundle.sha256)) {
+    throw new Error(`Invalid ${kind} bundle metadata in the release manifest.`);
+  }
+  const file = join(source, bundle.name);
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`Missing regular release bundle: ${bundle.name}`);
+  }
+  const bytes = readFileSync(file);
+  if (bytes.length !== bundle.size || createHash('sha256').update(bytes).digest('hex') !== bundle.sha256) {
+    throw new Error(`Release bundle size or SHA-256 mismatch: ${bundle.name}`);
+  }
+  writeFileSync(join(target, bundle.name), bytes, { flag: 'wx' });
+}
+NODE
+}
+
 legacy_name=false
 if [[ $# == 1 && $1 == --legacy-name ]]; then
   legacy_name=true
@@ -69,7 +137,7 @@ cleanup() {
     fi
   fi
   if [[ -n $staging ]]; then
-    rm -f -- "$staging/"*.exe "$staging/releases.json" "$staging/release"
+    rm -f -- "$staging/"*.exe "$staging/"office-{web,adapter}-*.json "$staging/releases.json" "$staging/release"
     rmdir -- "$staging"
   fi
   rmdir -- "$lock"
@@ -159,7 +227,8 @@ NODE
   # Until validated pending metadata is installed, retry from the verified base.
   rollback_commit=$commit
   [[ $(git diff-tree --no-commit-id --name-only -r "$commit") == package.json ]]
-  npm.cmd run dist
+  seed_release_history
+  OFFICE_RELEASE_KEY="$signing_key" npm.cmd run dist
   packaged_app=dist/win-unpacked/resources/app
   check_packaged_dependencies "$packaged_app"
   import_log=$(umask 077; mktemp "$PWD/dist/adapter-import.XXXXXXXX.log")
@@ -220,6 +289,7 @@ writeFileSync('releases.json', JSON.stringify(manifest, null, 2) + '\n');
 NODE
     )
   fi
+  stage_release_bundles dist "$staging" "$staging/releases.json"
   [[ ! -e $dest/$artifact && ! -L $dest/$artifact ]]
   [[ $(git rev-parse HEAD) == "$commit" && $(git rev-parse HEAD^) == "$base" ]]
   printf '%s\n' "$base" "$commit" "$version" "$artifact" "$validated_hash" > "$staging/release"
@@ -302,17 +372,39 @@ if [[ -e $dest/$artifact || -L $dest/$artifact ]]; then
       exit 1
     }
 fi
-if [[ $remote == "$base" ]]; then
-  git -c push.followTags=false push --no-follow-tags --recurse-submodules=no origin "$commit:refs/heads/main"
-fi
 # Keep the staged copies intact until publication, archival and status succeed.
 # The moves are on the destination filesystem and fail if a target is a directory.
 staging=$(mktemp -d "$dest/.release.XXXXXXXX")
+cp -- "$pending/releases.json" "$staging/releases.json"
+stage_release_bundles "$pending" "$staging" "$staging/releases.json"
+bundles=("$staging/"office-{web,adapter}-*.json)
+for bundle in "${bundles[@]}"; do
+  target="$dest/${bundle##*/}"
+  if [[ -e $target || -L $target ]]; then
+    [[ -f $target && ! -L $target ]] && cmp -s -- "$bundle" "$target" || {
+      echo "Release bundle already exists with different contents: ${bundle##*/}" >&2
+      exit 1
+    }
+  fi
+done
+if [[ $remote == "$base" ]]; then
+  git -c push.followTags=false push --no-follow-tags --recurse-submodules=no origin "$commit:refs/heads/main"
+fi
 if [[ ! -e $dest/$artifact ]]; then
   cp -- "$pending/$artifact" "$staging/$artifact"
   mv -T -- "$staging/$artifact" "$dest/$artifact"
 fi
-cp -- "$pending/releases.json" "$staging/releases.json"
+for bundle in "${bundles[@]}"; do
+  target="$dest/${bundle##*/}"
+  mv -T -n -- "$bundle" "$target"
+  if [[ -e $bundle ]]; then
+    [[ -f $target && ! -L $target ]] && cmp -s -- "$bundle" "$target" || {
+      echo "Release bundle target changed during publication: ${bundle##*/}" >&2
+      exit 1
+    }
+    rm -- "$bundle"
+  fi
+done
 mv -T -- "$staging/releases.json" "$dest/releases.json"
 for file in "${previous[@]}"; do
   mv -T -- "$dest/$file" "$dest/OLD_$file"
