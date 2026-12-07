@@ -33,10 +33,10 @@ case "$role" in researcher|architect|reviewer|qa)
   perm_args=(--permission-mode dontAsk --allowedTools Read Grep Glob) ;;
 esac
 # </dev/null: claude -p would otherwise wait for stdin when it is not a terminal.
-rc=0
-claude -p "${model_args[@]}" "${perm_args[@]}" --add-dir "$team" --output-format text \
+run_claude() {
+  claude "$@" >"$final" 2>/dev/null
+}
+run_job_engine run_claude -p "${model_args[@]}" "${perm_args[@]}" --add-dir "$team" --output-format text \
   "$preamble
 
-$(cat "$brief")" </dev/null >"$final" 2>/dev/null &
-wait "$!" || rc=$?
-finish_job "$rc"
+$(cat "$brief")" </dev/null

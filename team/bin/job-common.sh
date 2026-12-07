@@ -36,7 +36,7 @@ start_job() {
   report=$(mktemp "$team/reports/$(date +%Y-%m-%d-%H%M%S)-$name-$slug.XXXXXX.md")
   final="$report.final.txt"
   if [[ "${1:-}" == tracked ]]; then
-    job_open=0 job_recording=0 job_signal=0
+    job_open=0 job_recording=0 job_signal=0 job_starting=0 job_finalizing=0 job_pid=
     trap 'job_interrupted 143' TERM
     trap 'job_interrupted 130' INT
     trap 'job_interrupted 129' HUP
@@ -64,14 +64,59 @@ record_job_state() {
   return "$rc"
 }
 job_interrupted() {
+  (( job_finalizing == 0 )) || return 0
   (( job_signal != 0 )) || job_signal=$1
-  (( job_recording )) || exit "$job_signal"
+  (( job_recording || job_starting )) || exit "$job_signal"
+}
+run_job_engine() {
+  local rc=0
+  job_starting=1
+  # Give the engine and any review pipeline an owned process group. Keep a
+  # shell at its root so Windows can find the tree even for a native engine.
+  set -m
+  ( "$@"; exit $? ) &
+  job_pid=$!
+  set +m
+  job_starting=0
+  (( job_signal == 0 )) || exit "$job_signal"
+  wait "$job_pid" || rc=$?
+  job_pid=
+  finish_job "$rc"
+}
+stop_job_engine() {
+  local winpid members
+  case "$OSTYPE" in
+    msys*)
+      winpid=$(ps | awk -v pid="$job_pid" '$1 == pid { print $4 }') || return 1
+      if [[ -n "$winpid" ]]; then
+        MSYS2_ARG_CONV_EXCL='*' taskkill.exe /PID "$winpid" /T /F >/dev/null 2>&1 || return 1
+      fi ;;
+    *)
+      kill -KILL -- "-$job_pid" 2>/dev/null || {
+        kill -0 -- "-$job_pid" 2>/dev/null && return 1
+      } ;;
+  esac
+  wait "$job_pid" 2>/dev/null || :
+  if [[ "$OSTYPE" != msys* ]]; then
+    # Reaping the group leader can precede exit of its children.
+    while :; do
+      members=$(ps -eo pgid=,stat= | awk -v group="$job_pid" '$1 == group && $2 !~ /^Z/ { print $1 }') || return 1
+      [[ -n "$members" ]] || break
+      sleep 0.05
+    done
+  fi
 }
 job_exit() {
   local rc=$? state=failed
   (( job_open )) || return "$rc"
   trap '' TERM INT HUP
-  (( job_signal == 0 )) || state=cancelled
+  if (( job_signal != 0 )); then
+    if [[ -n "$job_pid" ]] && ! stop_job_engine; then
+      echo "Could not stop engine tree for $report; STATUS remains running" >&2
+      return "$rc"
+    fi
+    state=cancelled
+  fi
   status_row "$state" || echo "Could not record terminal STATUS for $report" >&2
   return "$rc"
 }
@@ -84,6 +129,8 @@ finish_job() {
   if [[ ! -s "$report" && -s "$final" ]]; then cat "$final" > "$report"; fi
   if head -n 1 "$report" | grep -q '^BLOCKED:'; then state=blocked
   elif (( rc != 0 )) || [[ ! -s "$report" ]]; then state=failed; fi
+  # From here the terminal append, output, and exit code share one outcome.
+  job_finalizing=1
   record_job_state "$state"
   echo "$state $report"
   (( rc == 0 )) || return "$rc"

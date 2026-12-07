@@ -75,11 +75,10 @@ esac
 [[ "${CODEX_FULL_ACCESS:-0}" != 1 ]] && preamble="$preamble
 Do not commit (.git is read-only in the sandbox). Leave changes in the working folder and include one proposed commit message in the report. The PL commits after review."
 # </dev/null: codex exec otherwise waits for stdin forever when it is not a terminal.
-rc=0
-codex $search exec "${model_args[@]}" "${sandbox_args[@]}" --skip-git-repo-check -C . \
+run_codex() {
+  codex "$@" >/dev/null 2>&1
+}
+run_job_engine run_codex $search exec "${model_args[@]}" "${sandbox_args[@]}" --skip-git-repo-check -C . \
   -o "$final" "$preamble
 
-$(cat "$brief")" </dev/null >/dev/null 2>&1 &
-# Bash dispatches traps promptly during wait on a background command.
-wait "$!" || rc=$?
-finish_job "$rc"
+$(cat "$brief")" </dev/null

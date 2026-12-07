@@ -40,8 +40,7 @@ else
   prompt="$prompt
 Write the full report to $report; final output is the fallback. On preflight failure use BLOCKED: <reason> as the first report line."
 fi
-rc=0
-(
+run_review() {
   case $engine in
     claude)
       model_args=(); [[ -n "${CLAUDE_MODEL:-}" ]] && model_args=(--model "$CLAUDE_MODEL")
@@ -54,6 +53,5 @@ rc=0
       git -C "$wt" diff "$base"...HEAD | codex exec -m "${CODEX_MODEL:-gpt-6.1-sol}" -s read-only \
         --skip-git-repo-check -C "$wt" -o "$final" "$prompt" >/dev/null 2>&1 ;;
   esac
-) &
-wait "$!" || rc=$?
-finish_job "$rc"
+}
+run_job_engine run_review
