@@ -17,7 +17,7 @@ slug=$(basename "$brief"); slug=${slug%.*}
 check_role_fit
 cd "$workdir"
 job_environment
-start_job
+start_job tracked
 
 model=${CLAUDE_MODEL-$(roster_model claude)}
 model_args=(); [[ -n "$model" ]] && model_args=(--model "$model")
@@ -37,5 +37,6 @@ rc=0
 claude -p "${model_args[@]}" "${perm_args[@]}" --add-dir "$team" --output-format text \
   "$preamble
 
-$(cat "$brief")" </dev/null >"$final" 2>/dev/null || rc=$?
+$(cat "$brief")" </dev/null >"$final" 2>/dev/null &
+wait "$!" || rc=$?
 finish_job "$rc"

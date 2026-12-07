@@ -28,7 +28,7 @@ slug=$(basename "$brief"); slug=${slug%.*}
 check_role_fit
 cd "$workdir"
 job_environment
-start_job
+start_job tracked
 
 model=${CODEX_MODEL-$(roster_model codex)}
 model_args=(-m "${model:-gpt-6.1-sol}")
@@ -79,5 +79,7 @@ rc=0
 codex $search exec "${model_args[@]}" "${sandbox_args[@]}" --skip-git-repo-check -C . \
   -o "$final" "$preamble
 
-$(cat "$brief")" </dev/null >/dev/null 2>&1 || rc=$?
+$(cat "$brief")" </dev/null >/dev/null 2>&1 &
+# Bash dispatches traps promptly during wait on a background command.
+wait "$!" || rc=$?
 finish_job "$rc"

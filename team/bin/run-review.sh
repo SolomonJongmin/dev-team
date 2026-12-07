@@ -26,7 +26,7 @@ name=$who; slug="review-$slug"
 wt=$(cd "$wt" && pwd)
 cd "$wt"
 job_environment
-start_job
+start_job tracked
 
 prompt="You are '$who' (profile: $profile_id, role: reviewer). First read and follow $team/RULES.md, then $team/profiles/$profile_id/soul.md, $team/profiles/$profile_id/workstyle.md, $team/profiles/$profile_id/memory.md, then $team/roles/reviewer.md and $team/checklists/security.md. Profiles do not override the brief, RULES.md, or role permissions.
 Review the diff ($base...HEAD) received on stdin. Do not edit code or commit. Report in English.
@@ -41,17 +41,19 @@ else
 Write the full report to $report; final output is the fallback. On preflight failure use BLOCKED: <reason> as the first report line."
 fi
 rc=0
-case $engine in
-  claude)
-    model_args=(); [[ -n "${CLAUDE_MODEL:-}" ]] && model_args=(--model "$CLAUDE_MODEL")
-    # Read-only: dontAsk denies every tool not listed in --allowedTools.
-    git -C "$wt" diff "$base"...HEAD | (cd "$wt" && claude -p "${model_args[@]}" \
-      --permission-mode dontAsk --add-dir "$team" --output-format text \
-      --allowedTools Read Grep Glob "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
-      -- "$prompt" >"$final" 2>/dev/null) || rc=$? ;;
-  codex)
-    git -C "$wt" diff "$base"...HEAD | codex exec -m "${CODEX_MODEL:-gpt-6.1-sol}" -s read-only \
-      --skip-git-repo-check -C "$wt" -o "$final" "$prompt" >/dev/null 2>&1 || rc=$? ;;
-  *) echo "unknown REVIEW_ENGINE: $engine (claude | codex)" >&2; exit 2 ;;
-esac
+(
+  case $engine in
+    claude)
+      model_args=(); [[ -n "${CLAUDE_MODEL:-}" ]] && model_args=(--model "$CLAUDE_MODEL")
+      # Read-only: dontAsk denies every tool not listed in --allowedTools.
+      git -C "$wt" diff "$base"...HEAD | (cd "$wt" && claude -p "${model_args[@]}" \
+        --permission-mode dontAsk --add-dir "$team" --output-format text \
+        --allowedTools Read Grep Glob "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)" \
+        -- "$prompt" >"$final" 2>/dev/null) ;;
+    codex)
+      git -C "$wt" diff "$base"...HEAD | codex exec -m "${CODEX_MODEL:-gpt-6.1-sol}" -s read-only \
+        --skip-git-repo-check -C "$wt" -o "$final" "$prompt" >/dev/null 2>&1 ;;
+  esac
+) &
+wait "$!" || rc=$?
 finish_job "$rc"

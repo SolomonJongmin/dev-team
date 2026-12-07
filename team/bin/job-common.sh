@@ -35,10 +35,45 @@ start_job() {
   mkdir -p "$team/reports"
   report=$(mktemp "$team/reports/$(date +%Y-%m-%d-%H%M%S)-$name-$slug.XXXXXX.md")
   final="$report.final.txt"
+  if [[ "${1:-}" == tracked ]]; then
+    job_open=0 job_recording=0 job_signal=0
+    trap 'job_interrupted 143' TERM
+    trap 'job_interrupted 130' INT
+    trap 'job_interrupted 129' HUP
+    trap 'job_exit' EXIT
+    record_job_state running
+    return
+  fi
   status_row running
 }
 status_row() {
   echo "| $(date '+%Y-%m-%d %H:%M:%S') | $name | $slug | $1 | $report |" >> "$team/STATUS.md"
+}
+record_job_state() {
+  local rc=0
+  # Defer signal handling until the append and the in-memory state agree.
+  job_recording=1
+  if status_row "$1"; then
+    job_open=0
+    [[ "$1" != running ]] || job_open=1
+  else
+    rc=$?
+  fi
+  job_recording=0
+  (( job_signal == 0 )) || exit "$job_signal"
+  return "$rc"
+}
+job_interrupted() {
+  (( job_signal != 0 )) || job_signal=$1
+  (( job_recording )) || exit "$job_signal"
+}
+job_exit() {
+  local rc=$? state=failed
+  (( job_open )) || return "$rc"
+  trap '' TERM INT HUP
+  (( job_signal == 0 )) || state=cancelled
+  status_row "$state" || echo "Could not record terminal STATUS for $report" >&2
+  return "$rc"
 }
 job_environment() {
   mkdir -p "$PWD/.job-tmp"
@@ -49,7 +84,7 @@ finish_job() {
   if [[ ! -s "$report" && -s "$final" ]]; then cat "$final" > "$report"; fi
   if head -n 1 "$report" | grep -q '^BLOCKED:'; then state=blocked
   elif (( rc != 0 )) || [[ ! -s "$report" ]]; then state=failed; fi
-  status_row "$state"
+  record_job_state "$state"
   echo "$state $report"
   (( rc == 0 )) || return "$rc"
   [[ "$state" == done ]]
