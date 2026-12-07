@@ -18,7 +18,7 @@ fake_engine() {
     if [[ "$1" == -o ]]; then output=$2; shift; fi
     shift
   done
-  if [[ "$test_mode" == cancel ]]; then
+  if [[ "$test_mode" == cancel || "$test_mode" == missing-wrapper ]]; then
     (while :; do sleep 1; done) &
     child=$!
     printf '%s %s\n' "$BASHPID" "$child" > "$fixture/pids"
@@ -32,6 +32,15 @@ fake_engine() {
 codex() { fake_engine "$@"; }
 claude() { fake_engine "$@"; }
 git() { printf 'fake review diff\n'; }
+ps() {
+  # Model a successful MSYS lookup after the wrapper disappears, while the
+  # fake engine's child stays alive.
+  if [[ "$test_mode" == missing-wrapper && $# == 0 ]]; then
+    kill -KILL "$job_pid"
+  else
+    command ps "$@"
+  fi
+}
 taskkill.exe() {
   # The sandbox denies native taskkill. The fake tree is entirely in Bash's group.
   local pgid
@@ -60,20 +69,21 @@ date() {
   fi
   command date "$@"
 }
-export -f fake_engine codex claude git taskkill.exe engine_alive date
+export -f fake_engine codex claude git ps taskkill.exe engine_alive date
 
 run_case() {
   local launcher=$1 mode=$2 engine=${3:-codex} pid rc=0 expected=0 state=done
-  local engine_pid child_pid i rows_ok=0 engine_stopped=0
+  local engine_pid child_pid i rows_ok=0 engine_stopped=0 child_survived=0
   local args=(jun developer "$fixture/work" "$fixture/brief.md")
   [[ "$launcher" != review ]] || args=("$fixture/work" HEAD fake)
   : > "$fixture/team/STATUS.md"
   : > "$fixture/pids"
   : > "$fixture/premature"
-  REVIEW_ENGINE=$engine test_mode=$mode bash "$fixture/team/bin/run-$launcher.sh" "${args[@]}" > "$fixture/output" &
+  REVIEW_ENGINE=$engine test_mode=$mode bash "$fixture/team/bin/run-$launcher.sh" "${args[@]}" > "$fixture/output" 2> "$fixture/error" &
   pid=$!
-  if [[ "$mode" == cancel ]]; then
+  if [[ "$mode" == cancel || "$mode" == missing-wrapper ]]; then
     expected=143 state=cancelled
+    [[ "$mode" != missing-wrapper ]] || state=failed
     for (( i=0; i<200; i++ )); do
       [[ $(cat "$fixture/pids") == *' '* ]] && break
       sleep 0.05
@@ -86,10 +96,11 @@ run_case() {
     kill -TERM "$pid" || return 1
   fi
   wait "$pid" || rc=$?
-  if [[ "$mode" == cancel ]]; then
+  if [[ "$mode" == cancel || "$mode" == missing-wrapper ]]; then
     if ! engine_alive "$engine_pid" && ! engine_alive "$child_pid"; then
       engine_stopped=1
     fi
+    if engine_alive "$child_pid"; then child_survived=1; fi
     # Clean up a surviving fake on a regression.
     kill -TERM "$child_pid" "$engine_pid" 2>/dev/null || :
   fi
@@ -101,14 +112,18 @@ run_case() {
   [[ "$rc" == "$expected" && "$rows_ok" == 1 ]] || return 1
   if [[ "$mode" == cancel ]]; then
     [[ "$engine_stopped" == 1 && ! -s "$fixture/premature" ]]
+  elif [[ "$mode" == missing-wrapper ]]; then
+    [[ "$child_survived" == 1 ]] && grep -q 'Could not verify engine shutdown' "$fixture/error"
   else
     [[ $(cat "$fixture/output") == "done $(awk -F ' *[|] *' 'NR == 2 { print $6 }' "$fixture/team/STATUS.md")" ]]
   fi
 }
 
 passed=0 failed=0
+modes=(normal cancel late)
+[[ "$OSTYPE" != msys* ]] || modes+=(missing-wrapper)
 for entry in codex claude review:codex review:claude; do
-  for mode in normal cancel late; do
+  for mode in "${modes[@]}"; do
     if run_case "${entry%%:*}" "$mode" "${entry##*:}"; then
       passed=$((passed+1))
     else

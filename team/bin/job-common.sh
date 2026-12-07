@@ -88,9 +88,10 @@ stop_job_engine() {
   case "$OSTYPE" in
     msys*)
       winpid=$(ps | awk -v pid="$job_pid" '$1 == pid { print $4 }') || return 1
-      if [[ -n "$winpid" ]]; then
-        MSYS2_ARG_CONV_EXCL='*' taskkill.exe /PID "$winpid" /T /F >/dev/null 2>&1 || return 1
-      fi ;;
+      # The wrapper can exit before the lookup while native descendants
+      # survive. An empty result gives taskkill no tree to stop.
+      [[ "$winpid" =~ ^[1-9][0-9]*$ ]] || return 1
+      MSYS2_ARG_CONV_EXCL='*' taskkill.exe /PID "$winpid" /T /F >/dev/null 2>&1 || return 1 ;;
     *)
       kill -KILL -- "-$job_pid" 2>/dev/null || {
         kill -0 -- "-$job_pid" 2>/dev/null && return 1
@@ -112,10 +113,10 @@ job_exit() {
   trap '' TERM INT HUP
   if (( job_signal != 0 )); then
     if [[ -n "$job_pid" ]] && ! stop_job_engine; then
-      echo "Could not stop engine tree for $report; STATUS remains running" >&2
-      return "$rc"
+      echo "Could not verify engine shutdown for $report; recording failed STATUS" >&2
+    else
+      state=cancelled
     fi
-    state=cancelled
   fi
   status_row "$state" || echo "Could not record terminal STATUS for $report" >&2
   return "$rc"
