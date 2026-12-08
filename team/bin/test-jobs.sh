@@ -6,6 +6,7 @@ fixture=$(mktemp -d "$root/.test-jobs.XXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
 mkdir -p "$fixture/team/bin" "$fixture/work" "$fixture/fakes"
 cp "$root"/team/bin/*.sh "$fixture/team/bin/"
+cp "$root/team/bin/status.mjs" "$fixture/team/bin/"
 cp -R "$root/team/profiles" "$root/team/roles" "$fixture/team/"
 cp "$root/team/bin/test-fixtures/"* "$fixture/fakes/"
 chmod +x "$fixture/fakes/"*
@@ -113,9 +114,21 @@ check bash "$fixture/team/bin/run-review.sh" "$fixture/work" HEAD audit
 review_report=$(tail -n 1 "$fixture/team/STATUS.md" | cut -d '|' -f 6 | xargs)
 check grep -qx 'claude report' "$review_report"
 check cmp "$review_report.final.txt" "$review_report"
-printf '| date | name | overlap | running | old |\n| date | name | overlap | running | new |\n| date | name | overlap | blocked | new |\n| date | name | overlap | done | old |\n' >> "$fixture/team/STATUS.md"
-rc=0; bash "$fixture/team/bin/wait-job.sh" overlap || rc=$?
+printf '| date | name | 재실행 | running | old |\n| date | name | 재실행 | running | new |\n| date | name | 재실행 | done | old |\n' >> "$fixture/team/STATUS.md"
+# Poll once after the late completion, then observe the new attempt's result.
+export STATUS_TEST_BOARD="$fixture/team/STATUS.md"
+sleep() {
+  [[ -z ${status_test_polled:-} ]] || exit 99
+  status_test_polled=1
+  printf '| date | name | 재실행 | blocked | new |\n' >> "$STATUS_TEST_BOARD"
+}
+export -f sleep
+rc=0; bash "$fixture/team/bin/wait-job.sh" 재실행 || rc=$?
 check test "$rc" = 1
+unset -f sleep
+rc=0; output=$(node "$fixture/team/bin/status.mjs" slug 재실행-없음) || rc=$?
+check test "$rc" = 1
+check test -z "$output"
 export CLAUDE_TEST_CAPTURE="$fixture/claude-args"
 claude() { printf '%s\n' "$@" > "$CLAUDE_TEST_CAPTURE"; command claude "$@"; }
 export -f claude
@@ -156,4 +169,8 @@ check bash "$fixture/team/bin/run-antigravity.sh" geonu developer "$fixture/work
 check bash -c '! grep -qx -- --model "$AGY_TEST_CAPTURE"'
 check env AGY_MODEL= bash "$fixture/team/bin/run-antigravity.sh" siwoo developer "$fixture/work" "$fixture/brief.md"
 check bash -c '! grep -qx -- --model "$AGY_TEST_CAPTURE"'
+mv "$fixture/team/STATUS.md" "$fixture/status-fixture.md"
+rc=0; output=$(bash "$fixture/team/bin/wait-job.sh" brief 2>&1) || rc=$?
+check test "$rc" = 2
+check test "${output#*status query failed}" != "$output"
 printf 'Job launcher checks: %s passed, 0 failed\n' "$passed"

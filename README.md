@@ -189,8 +189,17 @@ Set these in the launching shell, or prefix a launcher with `NAME=value`.
 ### Status board and reports
 
 Launchers append `| time | name | slug | running/done/failed | report path |`
-lines to `team/STATUS.md`. Never delete its history; use the last line for each
-slug. `done` means the report is nonempty, not that tests passed; `failed` means
+lines to `team/STATUS.md`. Never delete its history.
+
+- `node team/bin/status.mjs tail [N]` shows the last N events, with 20 by default.
+- `node team/bin/status.mjs grep '<pattern>'` searches full rows using case-sensitive JavaScript regular expressions.
+- `node team/bin/status.mjs slug '<slug>'` matches the whole job slug exactly.
+
+Rows appear in event order. The CLI exits with 0 on success, 1 for no search
+match, or 2 for invalid input or unavailable storage. Use `wait-job.sh` to
+wait for the latest attempt.
+
+`done` means the report is nonempty, not that tests passed; `failed` means
 the report is empty. Read reports before continuing.
 Reports are git-ignored. Briefs are git-ignored except `example-feature.md`.
 Launchers also accept legacy `.txt` briefs.

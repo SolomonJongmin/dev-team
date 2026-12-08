@@ -3,6 +3,7 @@
 Every worker reads this before starting. Role rules are in [roles/](roles/); this file takes precedence in a conflict. Fill in `<…>` for each project.
 
 ## 1. Working practices
+- Use `node team/bin/status.mjs tail` for recent job status and `node team/bin/status.mjs slug '<slug>'` for a specific job.
 - Do not reopen decisions settled by an [ADR](adr/).
 - **Do only what the brief says.** Do not add unrequested features, options, or refactoring. Put ideas only in the report as "Proposal (not implemented)".
 - Report problems outside scope; do not fix them.
