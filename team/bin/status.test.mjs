@@ -32,6 +32,14 @@ test('slug matches the exact Korean job field across states', () => {
   assert.deepEqual(query('slug', '상태'), { code: 1, rows: [] });
 });
 
+test('slug trims space and tab padding while preserving a trailing nonbreaking space', () => {
+  const slug = '상태-조회\u00a0';
+  const row = `| 12:24 | 도윤 | \t${slug}\t | done | nbsp.md |`;
+  const readRows = () => statusRows(`${markdown}\r\n${row}`);
+  assert.deepEqual(queryStatus(['slug', slug], readRows), { code: 0, rows: [row] });
+  assert.deepEqual(queryStatus(['slug', '상태-조회'], readRows), { code: 0, rows: [exact, finished] });
+});
+
 test('grep searches serialized rows and returns 1 for an empty result', () => {
   assert.deepEqual(query('grep', '보고서\\.md.*extra'), { code: 0, rows: [exact, finished] });
   assert.deepEqual(query('grep', '^absent'), { code: 1, rows: [] });
@@ -46,4 +54,9 @@ test('invalid inputs exit 2 with a diagnostic and no rows', () => {
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /^status: /);
   }
+});
+
+test('grep stops a slow match and discards earlier matches', () => {
+  const rows = ['ab', `${'a'.repeat(100)}!`];
+  assert.throws(() => queryStatus(['grep', '^(a+)+b$'], () => rows), /time limit.*simpler pattern/);
 });

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const usage = 'usage: node team/bin/status.mjs tail [N] | grep <pattern> | slug <slug>';
+const grepTimeoutMs = 250;
 
 export function statusRows(markdown) {
   return markdown.split(/\r?\n/).filter((line) => {
@@ -29,9 +31,19 @@ export function queryStatus(args, readRows = readStatusRows) {
     throw new Error(usage);
   }
   const pattern = command === 'grep' ? new RegExp(value) : null;
-  const rows = readRows().filter((row) => pattern
-    ? pattern.test(row)
-    : row.split('|')[3].trim() === value);
+  let rows = readRows();
+  if (pattern) {
+    try {
+      rows = runInNewContext('rows.filter((row) => pattern.test(row))', { rows, pattern }, {
+        timeout: grepTimeoutMs,
+      });
+    } catch (error) {
+      if (error.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
+      throw new Error(`grep exceeded the ${grepTimeoutMs} ms time limit; use a simpler pattern`);
+    }
+  } else {
+    rows = rows.filter((row) => row.split('|')[3].replace(/^[ \t]+|[ \t]+$/g, '') === value);
+  }
   return { code: rows.length ? 0 : 1, rows };
 }
 
